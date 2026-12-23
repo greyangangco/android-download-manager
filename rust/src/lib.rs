@@ -1,174 +1,150 @@
-//! The smallest bridge that lets an Android app drive Prism's download engine: one fixed test
-//! download, with progress saved to disk so it can resume after a pause or after the app closes.
+//! Lets the Android app run one download at a time with Prism's engine. It remembers nothing:
+//! the app keeps the list of downloads and the data needed to resume them.
 #![cfg(target_os = "android")]
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::fmt;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use jni::EnvUnowned;
 use jni::errors::{Error as JniError, ThrowRuntimeExAndDefault};
-use jni::objects::{JObject, JString};
+use jni::objects::JObject;
 use prism_engine::{
-    ChecksumAlgo, ConflictPolicy, DownloadEvent, DownloadHandle, DownloadRequest, Engine,
-    EngineConfig, EngineError, ExpectedChecksum, ResumeState, Url,
+    DownloadHandle, DownloadRequest, Engine, EngineConfig, EngineError, ResumeState, Url,
 };
-use serde_json::json;
 use tokio::runtime::Runtime;
 
-const TEST_URL: &str = "https://github.com/FortoGraphy/prism-download-manager/releases/download/v1.4.3/Prism_1.4.3_amd64.AppImage";
-const TEST_SHA256: &str = "8cdf74ad03c975d1dcc271be703744dfc2fbe863c3e693295a41919d1700a277";
-const CONNECTIONS: u8 = 8;
+uniffi::setup_scaffolding!();
 
-struct App {
+struct Shared {
     runtime: Runtime,
     engine: Engine,
-    session: Mutex<Session>,
 }
 
-#[derive(Default)]
-struct Session {
-    handle: Option<DownloadHandle>,
-    resumed_from: u64,
-    note: String,
-}
-
-fn app() -> &'static App {
-    static APP: OnceLock<App> = OnceLock::new();
-    APP.get_or_init(|| {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+fn shared() -> &'static Shared {
+    static SHARED: OnceLock<Shared> = OnceLock::new();
+    SHARED.get_or_init(|| Shared {
+        runtime: tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .enable_all()
             .build()
-            .expect("start the async runtime");
-        App {
-            runtime,
-            engine: Engine::new(EngineConfig::default()),
-            session: Mutex::new(Session::default()),
-        }
+            .expect("start the async runtime"),
+        engine: Engine::new(EngineConfig::default()),
     })
 }
 
-fn session() -> MutexGuard<'static, Session> {
-    app().session.lock().expect("session lock")
+/// The link is not one the engine can download.
+#[derive(Debug, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum LinkError {
+    Unsupported,
 }
 
-fn is_running(session: &Session) -> bool {
-    session.handle.as_ref().is_some_and(|h| !h.is_finished())
-}
-
-fn progress_file(dir: &Path) -> PathBuf {
-    dir.join("progress.json")
-}
-
-/// Replaces the progress file in one step, so closing the app midway cannot leave half a file.
-fn save_progress(dir: &Path, state: &ResumeState) -> std::io::Result<()> {
-    let temporary = dir.join("progress.json.new");
-    fs::write(&temporary, state.to_json())?;
-    fs::rename(temporary, progress_file(dir))
-}
-
-fn start(dir: PathBuf) {
-    let mut session = session();
-    if is_running(&session) {
-        return;
-    }
-
-    let mut request = DownloadRequest::new(Url::parse(TEST_URL).expect("valid test URL"), &dir);
-    request.connections = CONNECTIONS;
-    request.destination.file_name = Some("test-download.bin".into());
-    request.destination.conflict = ConflictPolicy::Overwrite;
-    request.checksum = Some(ExpectedChecksum {
-        algo: ChecksumAlgo::Sha256,
-        hex: TEST_SHA256.into(),
-    });
-
-    let resume = fs::read_to_string(progress_file(&dir))
-        .ok()
-        .and_then(|saved| ResumeState::from_json(&saved).ok());
-    let resumed_from = resume.as_ref().map_or(0, ResumeState::downloaded);
-
-    let app = app();
-    let _runtime = app.runtime.enter();
-    let handle = app.engine.start(request, resume, Vec::new());
-    app.runtime.spawn(follow(handle.clone(), dir));
-    *session = Session {
-        handle: Some(handle),
-        resumed_from,
-        note: String::new(),
-    };
-}
-
-/// Saves progress every two seconds until the download stops, then records how it ended.
-async fn follow(handle: DownloadHandle, dir: PathBuf) {
-    let mut events = handle.events();
-    let mut save = tokio::time::interval(Duration::from_secs(2));
-    let result = loop {
-        tokio::select! {
-            result = handle.wait() => break result,
-            _ = save.tick() => {
-                if let Some(state) = handle.checkpoint().await
-                    && let Err(e) = save_progress(&dir, &state)
-                {
-                    session().note = format!("Could not save progress: {e}");
-                }
-            }
-            event = events.recv() => {
-                if let Ok(DownloadEvent::Restarted { reason }) = event {
-                    let mut session = session();
-                    session.resumed_from = 0;
-                    session.note = format!("Started again from zero: {reason}");
-                }
-            }
-        }
-    };
-
-    match result {
-        Ok(done) => {
-            let _ = fs::remove_file(progress_file(&dir));
-            session().note = format!(
-                "Finished in {:.1} s. This run fetched {:.1} MB, on average {:.1} MB/s.",
-                done.elapsed.as_secs_f64(),
-                done.transferred as f64 / 1e6,
-                done.average_speed() as f64 / 1e6,
-            );
-        }
-        Err(error) => {
-            if let Some(state) = handle.resume_state()
-                && let Err(e) = save_progress(&dir, &state)
-            {
-                session().note = format!("Could not save progress: {e}");
-            } else if error != EngineError::Paused {
-                session().note = format!("Error: {error}");
-            }
-        }
+impl fmt::Display for LinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("This is not a web link the app can download.")
     }
 }
 
-fn status() -> String {
-    let session = session();
-    let snapshot = session.handle.as_ref().map(DownloadHandle::snapshot);
-    let snapshot = snapshot.as_ref();
-    json!({
-        "state": snapshot.map_or(json!("not started"), |s| json!(s.state)),
-        "running": is_running(&session),
-        "downloaded": snapshot.map_or(0, |s| s.downloaded),
-        "total": snapshot.and_then(|s| s.total).unwrap_or(0),
-        "speed": snapshot.map_or(0, |s| s.speed),
-        "connections": snapshot.map_or(0, |s| s.active_connections),
-        "path": snapshot
-            .and_then(|s| s.path.as_ref())
-            .map_or(String::new(), |p| p.to_string_lossy().into_owned()),
-        "resumed_from": session.resumed_from,
-        "expected_sha256": TEST_SHA256,
-        "note": session.note,
-    })
-    .to_string()
+impl std::error::Error for LinkError {}
+
+#[derive(uniffi::Record)]
+pub struct Progress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    /// Bytes per second.
+    pub speed: u64,
+    pub connections: u32,
+    pub file_name: Option<String>,
 }
 
+/// How a download stopped.
+#[derive(uniffi::Enum)]
+pub enum Outcome {
+    Finished { path: String },
+    Paused,
+    Failed { reason: String, can_retry: bool },
+}
+
+#[derive(uniffi::Object)]
+pub struct ActiveDownload {
+    handle: DownloadHandle,
+}
+
+/// Starts downloading `link` into `folder`. With `resume_data` from an earlier run it continues
+/// from there; if that data no longer fits, the download starts again from zero.
+#[uniffi::export]
+pub fn start_download(
+    link: String,
+    folder: String,
+    connections: u8,
+    resume_data: Option<String>,
+) -> Result<Arc<ActiveDownload>, LinkError> {
+    let url = Url::parse(link.trim()).map_err(|_| LinkError::Unsupported)?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(LinkError::Unsupported);
+    }
+    let mut request = DownloadRequest::new(url, folder);
+    request.connections = connections;
+    let resume = resume_data.and_then(|data| ResumeState::from_json(&data).ok());
+
+    let shared = shared();
+    let _runtime = shared.runtime.enter();
+    let handle = shared.engine.start(request, resume, Vec::new());
+    Ok(Arc::new(ActiveDownload { handle }))
+}
+
+#[uniffi::export]
+impl ActiveDownload {
+    pub fn progress(&self) -> Progress {
+        let snapshot = self.handle.snapshot();
+        Progress {
+            downloaded: snapshot.downloaded,
+            total: snapshot.total,
+            speed: snapshot.speed,
+            connections: snapshot.active_connections,
+            file_name: snapshot.file_name,
+        }
+    }
+
+    /// Asks the download to stop. [`Self::await_outcome`] reports when it has.
+    pub fn request_pause(&self) {
+        self.handle.request_pause();
+    }
+
+    /// Waits up to `millis` for the download to stop; `None` means it is still running.
+    pub fn await_outcome(&self, millis: u64) -> Option<Outcome> {
+        let limit = Duration::from_millis(millis);
+        let result = shared()
+            .runtime
+            .block_on(async { tokio::time::timeout(limit, self.handle.wait()).await })
+            .ok()?;
+        Some(match result {
+            Ok(done) => Outcome::Finished {
+                path: done.path.to_string_lossy().into_owned(),
+            },
+            Err(EngineError::Paused) => Outcome::Paused,
+            Err(error) => Outcome::Failed {
+                reason: error.user_message(),
+                can_retry: error.is_transient(),
+            },
+        })
+    }
+
+    /// Flushes to disk and returns what is needed to continue from here later.
+    pub fn resume_data(&self) -> Option<String> {
+        let state = if self.handle.is_finished() {
+            self.handle.resume_state()
+        } else {
+            shared().runtime.block_on(self.handle.checkpoint())
+        };
+        state.map(|state| state.to_json())
+    }
+}
+
+/// Gives the HTTPS certificate check access to Android. The app calls it once, at launch.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_greyangangco_enginetest_NativeEngine_setup<'local>(
+pub extern "system" fn Java_io_github_greyangangco_enginetest_DownloadApp_setUpHttps<'local>(
     mut env: EnvUnowned<'local>,
     _this: JObject<'local>,
     context: JObject<'local>,
@@ -177,55 +153,4 @@ pub extern "system" fn Java_io_github_greyangangco_enginetest_NativeEngine_setup
         rustls_platform_verifier::android::init_with_env(env, context)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_greyangangco_enginetest_NativeEngine_start<'local>(
-    mut env: EnvUnowned<'local>,
-    _this: JObject<'local>,
-    dir: JString<'local>,
-) {
-    env.with_env(|env| -> Result<(), JniError> {
-        start(PathBuf::from(dir.try_to_string(env)?));
-        Ok(())
-    })
-    .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_greyangangco_enginetest_NativeEngine_pause<'local>(
-    mut env: EnvUnowned<'local>,
-    _this: JObject<'local>,
-) {
-    env.with_env(|_env| -> Result<(), JniError> {
-        if let Some(handle) = &session().handle {
-            handle.request_pause();
-        }
-        Ok(())
-    })
-    .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_greyangangco_enginetest_NativeEngine_reset<'local>(
-    mut env: EnvUnowned<'local>,
-    _this: JObject<'local>,
-) {
-    env.with_env(|_env| -> Result<(), JniError> {
-        let mut session = session();
-        if !is_running(&session) {
-            *session = Session::default();
-        }
-        Ok(())
-    })
-    .resolve::<ThrowRuntimeExAndDefault>()
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_greyangangco_enginetest_NativeEngine_status<'local>(
-    mut env: EnvUnowned<'local>,
-    _this: JObject<'local>,
-) -> JString<'local> {
-    env.with_env(|env| -> Result<JString<'local>, JniError> { env.new_string(status()) })
-        .resolve::<ThrowRuntimeExAndDefault>()
 }
