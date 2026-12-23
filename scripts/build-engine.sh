@@ -15,7 +15,7 @@ libraries=../app/src/main/jniLibs
 bindings=../app/src/main/kotlin
 rm -rf "$libraries" "$bindings/io/github/greyangangco/enginetest/engine"
 
-cargo ndk --target "$abi" --platform 34 --output-dir "$libraries" build --release -p engine-test
-cargo run --release -p uniffi-bindgen -- generate --language kotlin --no-format \
+cargo ndk --target "$abi" --platform 34 --output-dir "$libraries" build --release --locked -p engine-test
+cargo run --release --locked -p uniffi-bindgen -- generate --language kotlin --no-format \
   --out-dir "$bindings" "target/$target/release/libengine_test.so"
 "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" "$libraries/$abi/libengine_test.so"

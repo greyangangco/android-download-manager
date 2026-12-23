@@ -43,14 +43,19 @@ object Downloads {
         Notifications.clearResult(context)
     }
 
-    /** If Android dropped the job, for example after a force stop, shows the download as paused. */
+    /** Call when the app opens. Catches up with what happened while it was closed. */
     fun reconcile(context: Context) {
-        val active = DownloadStore.current?.status?.isActive == true
-        if (active && !DownloadJobService.isRunning && jobs(context).getPendingJob(JOB_ID) == null) {
+        if (DownloadStore.current?.status?.isActive != true || DownloadJobService.isRunning) return
+        if (jobs(context).getPendingJob(JOB_ID) == null) {
+            // Android dropped the job, for example after Stop in its Task Manager.
             DownloadStore.update {
                 it.copy(status = Status.PAUSED, message = "The app was closed. Your progress was kept.")
             }
             Notifications.showResult(context, DownloadStore.current)
+        } else {
+            // Android waits longer after each interruption. Scheduling again skips that wait.
+            DownloadStore.update { it.copy(status = Status.WAITING) }
+            schedule(context)
         }
     }
 

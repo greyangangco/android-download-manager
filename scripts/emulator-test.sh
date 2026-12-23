@@ -8,20 +8,20 @@ failed=0
 
 saved() { adb shell run-as "$app" cat files/download.json | jq -r "$1"; }
 
-# Passes if the download moves on in a new process, without anyone opening the app.
-continues_without() {
-  local old=$1 before pid now
+# Passes if the download moves on in a new process within the given number of seconds.
+continues_after() {
+  local old=$1 seconds=$2 before pid now
   before=$(saved .downloaded)
-  for _ in $(seq 90); do
+  for _ in $(seq "$seconds"); do
     pid=$(adb shell pidof "$app")
     now=$(saved .downloaded)
     if [[ -n $pid && $pid != "$old" && $now -gt $before ]]; then
-      echo "PASS: continued by itself, $before -> $now bytes"
+      echo "PASS: continued, $before -> $now bytes"
       return
     fi
     sleep 1
   done
-  echo "FAIL: did not continue by itself. $(saved 'del(.resumeData)')"
+  echo "FAIL: did not continue. $(saved 'del(.resumeData)')"
   failed=1
 }
 
@@ -43,11 +43,18 @@ for name in downloadsWithScreenOffAndSaves pausesAndResumes pausesFromNotificati
     # The end of a test kills the app but keeps its job, as Android does when memory runs low.
     adb shell input keyevent KEYCODE_SLEEP
     echo "== app killed by Android, screen off"
-    continues_without none
+    continues_after none 90
     pid=$(adb shell pidof "$app")
     echo "== app killed again"
     adb shell su 0 kill -9 "$pid"
-    continues_without "$pid"
+    continues_after "$pid" 90
+    pid=$(adb shell pidof "$app")
+    echo "== app killed a third time, then opened"
+    adb shell su 0 kill -9 "$pid"
+    adb shell input keyevent KEYCODE_WAKEUP
+    adb shell wm dismiss-keyguard
+    adb shell am start -n "$app/.MainActivity"
+    continues_after "$pid" 20
     # Unlike the above, this also cancels the job, as Stop in Android's Task Manager does.
     adb shell am force-stop "$app"
     sleep 2

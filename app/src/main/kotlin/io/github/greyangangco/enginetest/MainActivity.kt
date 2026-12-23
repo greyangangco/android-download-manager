@@ -108,7 +108,7 @@ class MainActivity : Activity() {
         text.text = if (download == null) "Nothing downloading. Works on Wi-Fi only." else buildString {
             appendLine(
                 when (download.status) {
-                    Status.WAITING -> "Waiting for Wi-Fi"
+                    Status.WAITING -> "Waiting. It continues by itself once Wi-Fi is ready."
                     Status.RUNNING -> "Downloading"
                     Status.SAVING -> "Saving to Downloads"
                     Status.PAUSED -> "Paused"
