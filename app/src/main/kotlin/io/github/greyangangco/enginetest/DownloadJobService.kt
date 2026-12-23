@@ -10,6 +10,7 @@ import io.github.greyangangco.enginetest.engine.LinkException
 import io.github.greyangangco.enginetest.engine.Outcome
 import io.github.greyangangco.enginetest.engine.startDownload
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executors
 
 /** Android runs this while a download is in progress, whether or not the app is on screen. */
@@ -88,6 +89,8 @@ class DownloadJobService : JobService() {
                 save(File(it))
                 return false
             }
+            // Without resume data the engine would treat a leftover part as another file's.
+            if (download.resumeData == null) Downloads.folder(service).deleteRecursively()
             DownloadStore.update { it.copy(status = Status.RUNNING, message = null) }
             val engine = try {
                 startDownload(
@@ -126,9 +129,18 @@ class DownloadJobService : JobService() {
                     val total = progress.total?.toLong()
                     if (!toldSize && total != null && stop == null) {
                         toldSize = true
+                        // The engine has room for the download; saving needs room for a second copy.
+                        if (service.filesDir.usableSpace < total) {
+                            throw IOException("Not enough free space. This needs about twice the file's size.")
+                        }
                         service.updateEstimatedNetworkBytes(params, total, 0)
                     }
                 }
+            } catch (e: Exception) {
+                // Never leave the engine downloading unattended.
+                engine.requestPause()
+                engine.awaitOutcome(35_000u)
+                throw e
             } finally {
                 synchronized(this) { active = null }
             }
@@ -147,8 +159,9 @@ class DownloadJobService : JobService() {
                     remember(engine, if (stop == Stop.BY_SYSTEM) Status.WAITING else Status.PAUSED)
                 is Outcome.Failed -> {
                     // Worth another try by itself only if the link has worked before.
-                    val tryAgain =
-                        outcome.canRetry && engine.progress().downloaded > 0u && stop != Stop.BY_USER
+                    val workedBefore =
+                        engine.progress().downloaded > 0u || DownloadStore.current?.resumeData != null
+                    val tryAgain = outcome.canRetry && workedBefore && stop != Stop.BY_USER
                     remember(engine, if (tryAgain) Status.WAITING else Status.FAILED, outcome.reason)
                     return tryAgain
                 }
@@ -164,7 +177,8 @@ class DownloadJobService : JobService() {
                 it.copy(
                     status = status,
                     fileName = progress.fileName ?: it.fileName,
-                    downloaded = progress.downloaded.toLong(),
+                    // Null while still connecting, when the engine also reports 0 bytes.
+                    downloaded = if (resumeData == null) it.downloaded else progress.downloaded.toLong(),
                     total = progress.total?.toLong() ?: it.total,
                     resumeData = resumeData ?: it.resumeData,
                     message = message,

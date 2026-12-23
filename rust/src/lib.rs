@@ -86,6 +86,9 @@ pub fn start_download(
     }
     let mut request = DownloadRequest::new(url, folder);
     request.connections = connections;
+    // Expired and sign-in links often answer with a web page; report that instead of saving it.
+    let path = request.url.path().to_ascii_lowercase();
+    request.expect_file = ![".html", ".htm", ".xhtml"].iter().any(|end| path.ends_with(end));
     let resume = resume_data.and_then(|data| ResumeState::from_json(&data).ok());
 
     let shared = shared();

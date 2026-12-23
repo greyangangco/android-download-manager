@@ -29,6 +29,7 @@ dependencies {
     implementation("org.rustls:rustls-platform-verifier:0.2.0")
     // Used by the Kotlin code UniFFI generates.
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+    implementation("androidx.annotation:annotation:1.9.1")
 
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

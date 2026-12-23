@@ -2,9 +2,12 @@ package io.github.greyangangco.enginetest
 
 import android.content.Context
 import android.util.AtomicFile
+import android.util.Log
 import io.github.greyangangco.enginetest.engine.Progress
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 
 enum class Status {
     WAITING, RUNNING, SAVING, PAUSED, DONE, FAILED;
@@ -52,13 +55,15 @@ object DownloadStore {
             file.delete()
             return
         }
-        val stream = file.startWrite()
+        var stream: FileOutputStream? = null
         try {
+            stream = file.startWrite()
             stream.write(encode(download).toString().toByteArray())
             file.finishWrite(stream)
-        } catch (e: Exception) {
+        } catch (e: IOException) {
+            // Most likely full storage. Carry on with what is in memory rather than crash.
             file.failWrite(stream)
-            throw e
+            Log.e("DownloadStore", "Could not save", e)
         }
     }
 
