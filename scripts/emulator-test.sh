@@ -1,20 +1,57 @@
 #!/usr/bin/env bash
-# Tries the app on a running emulator. Android closes the app after each test, so the last two
-# also show that a download survives the app being closed.
+# Tries the app on a running emulator with real downloads. The tests run in order: each one
+# continues the large download the previous one left paused.
 set -uo pipefail
 
 app=io.github.greyangangco.enginetest
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-mkdir -p test-results
-adb logcat -c
-
 failed=0
-for name in downloadsWithScreenOffAndSaves pausesAndResumes keepsProgressPart1 keepsProgressPart2; do
+
+saved() { adb shell run-as "$app" cat files/download.json | jq -r "$1"; }
+
+# Passes if the download moves on in a new process, without anyone opening the app.
+continues_without() {
+  local old=$1 before pid now
+  before=$(saved .downloaded)
+  for _ in $(seq 90); do
+    pid=$(adb shell pidof "$app")
+    now=$(saved .downloaded)
+    if [[ -n $pid && $pid != "$old" && $now -gt $before ]]; then
+      echo "PASS: continued by itself, $before -> $now bytes"
+      return
+    fi
+    sleep 1
+  done
+  echo "FAIL: did not continue by itself. $(saved 'del(.resumeData)')"
+  failed=1
+}
+
+mkdir -p test-results
+adb logcat -G 16M
+adb install -r app/build/outputs/apk/debug/app-debug.apk || exit 1
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || exit 1
+timeout 90 adb shell 'until dumpsys connectivity | grep -q "WIFI.*VALIDATED"; do sleep 2; done' \
+  || echo "Wi-Fi is not ready"
+
+for name in downloadsWithScreenOffAndSaves pausesAndResumes pausesFromNotification \
+  continuesAfterLosingWifi keepsProgressPart1 keepsProgressPart2; do
   echo "== $name"
   output=$(adb shell am instrument -w -e class "$app.DownloadTest#$name" "$app.test/androidx.test.runner.AndroidJUnitRunner")
   echo "$output"
   grep -q 'OK (1 test)' <<<"$output" || failed=1
+
+  if [[ $name == keepsProgressPart1 ]]; then
+    # The end of a test kills the app but keeps its job, as Android does when memory runs low.
+    adb shell input keyevent KEYCODE_SLEEP
+    echo "== app killed by Android, screen off"
+    continues_without none
+    pid=$(adb shell pidof "$app")
+    echo "== app killed again"
+    adb shell su 0 kill -9 "$pid"
+    continues_without "$pid"
+    # Unlike the above, this also cancels the job, as Stop in Android's Task Manager does.
+    adb shell am force-stop "$app"
+    sleep 2
+  fi
 done
 
 adb shell input keyevent KEYCODE_WAKEUP

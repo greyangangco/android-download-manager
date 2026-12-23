@@ -32,7 +32,8 @@ class DownloadJobService : JobService() {
 
     /** Android needs the job to stop, for example because Wi-Fi was lost. True: run it again later. */
     override fun onStopJob(params: JobParameters): Boolean {
-        val transfer = running ?: return false
+        // Null if the transfer just ended; Android may see this answer before its jobFinished.
+        val transfer = running ?: return DownloadStore.current?.status?.isActive == true
         transfer.stop(Stop.BY_SYSTEM)
         return transfer.stop == Stop.BY_SYSTEM
     }
@@ -54,10 +55,13 @@ class DownloadJobService : JobService() {
         @Volatile
         private var active: ActiveDownload? = null
 
+        /** The user's choice wins. Returns true if Android had already stopped the job. */
         @Synchronized
-        fun stop(reason: Stop) {
-            if (stop == null) stop = reason
+        fun stop(reason: Stop): Boolean {
+            val alreadyBySystem = stop == Stop.BY_SYSTEM
+            if (stop == null || reason == Stop.BY_USER) stop = reason
             active?.requestPause()
+            return alreadyBySystem
         }
 
         override fun run() {
@@ -78,8 +82,11 @@ class DownloadJobService : JobService() {
                 DownloadStore.progress = null
                 // After onStopJob, Android has already ended this job.
                 if (stop != Stop.BY_SYSTEM) service.jobFinished(params, tryAgain)
-                Notifications.showResult(service, DownloadStore.current)
-                if (running === this) running = null
+                // Otherwise Android has already started the job again.
+                if (running === this) {
+                    Notifications.showResult(service, DownloadStore.current)
+                    running = null
+                }
             }
         }
 
@@ -171,8 +178,9 @@ class DownloadJobService : JobService() {
 
         /** Saves enough to continue from here if the app is closed at any moment. */
         private fun remember(engine: ActiveDownload, status: Status, message: String? = null) {
-            val resumeData = engine.resumeData()
+            // In this order, so the saved number never exceeds what the resume data can continue from.
             val progress = engine.progress()
+            val resumeData = engine.resumeData()
             DownloadStore.update {
                 it.copy(
                     status = status,
@@ -210,11 +218,10 @@ class DownloadJobService : JobService() {
 
         val isRunning get() = running != null
 
-        /** False if no download is running right now. */
+        /** False if there is no running job, so any scheduled one still has to be cancelled. */
         fun pauseRunning(): Boolean {
             val transfer = running ?: return false
-            transfer.stop(Stop.BY_USER)
-            return true
+            return !transfer.stop(Stop.BY_USER)
         }
     }
 }

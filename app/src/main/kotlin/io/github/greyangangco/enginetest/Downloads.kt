@@ -4,8 +4,6 @@ import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import java.io.File
 
 /** Everything the screen and the notification can do with a download. */
@@ -25,6 +23,7 @@ object Downloads {
 
     /** Call while the app is on screen, as Android requires. */
     fun resume(context: Context) {
+        Notifications.clearResult(context)
         DownloadStore.update { it.copy(status = Status.WAITING, message = null) }
         schedule(context)
     }
@@ -33,6 +32,7 @@ object Downloads {
         if (DownloadJobService.pauseRunning()) return
         jobs(context).cancel(JOB_ID)
         DownloadStore.update { if (it.status.isActive) it.copy(status = Status.PAUSED) else it }
+        Notifications.showResult(context, DownloadStore.current)
     }
 
     /** Forgets a stopped download and its unfinished file. A file saved in Downloads stays. */
@@ -50,17 +50,15 @@ object Downloads {
             DownloadStore.update {
                 it.copy(status = Status.PAUSED, message = "The app was closed. Your progress was kept.")
             }
+            Notifications.showResult(context, DownloadStore.current)
         }
     }
 
     private fun schedule(context: Context) {
-        val wifi = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            .build()
         val job = JobInfo.Builder(JOB_ID, ComponentName(context, DownloadJobService::class.java))
             .setUserInitiated(true)
-            .setRequiredNetwork(wifi)
+            // Wi-Fi with working internet. Unlike a NetworkRequest, this also allows a VPN.
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
             .build()
         if (jobs(context).schedule(job) != JobScheduler.RESULT_SUCCESS) {
             DownloadStore.update {

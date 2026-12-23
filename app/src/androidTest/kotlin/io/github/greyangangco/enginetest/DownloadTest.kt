@@ -3,6 +3,7 @@ package io.github.greyangangco.enginetest
 import android.Manifest
 import android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME
 import android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN
+import android.app.NotificationManager
 import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
@@ -40,9 +41,12 @@ class DownloadTest {
         Downloads.start(context, SMALL_FILE)
         waitFor("start", 60) { current.status != Status.WAITING }
         leaveAppAndTurnScreenOff()
+        val power = context.getSystemService(PowerManager::class.java)
+        waitFor("screen off", 10) { !power.isInteractive }
+        assertEquals("still downloading with the screen off", Status.RUNNING, current.status)
         waitFor("finish", 300) { stopped() }
         assertEquals(current.message, Status.DONE, current.status)
-        assertFalse("screen is off", context.getSystemService(PowerManager::class.java).isInteractive)
+        assertFalse("screen stayed off", power.isInteractive)
 
         val saved = Uri.parse(current.savedUri)
         val digest = MessageDigest.getInstance("SHA-256")
@@ -77,7 +81,40 @@ class DownloadTest {
         assertEquals(current.message, Status.PAUSED, current.status)
     }
 
-    /** Ends while downloading, and Android then force-stops the app. */
+    @Test
+    fun pausesFromNotification() {
+        Downloads.resume(context)
+        waitFor("some data", 60) { liveBytes() > 0 }
+        val manager = context.getSystemService(NotificationManager::class.java)
+        fun shown() = manager.activeNotifications.firstOrNull { it.id == Notifications.PROGRESS_ID }
+        waitFor("notification", 15) { shown() != null }
+        shown()!!.notification.actions.single { it.title == "Pause" }.actionIntent.send()
+        waitFor("pause", 30) { stopped() }
+        assertEquals(current.message, Status.PAUSED, current.status)
+    }
+
+    @Test
+    fun continuesAfterLosingWifi() {
+        Downloads.resume(context)
+        waitFor("some data", 60) { liveBytes() > 0 }
+        try {
+            shell("svc wifi disable")
+            waitFor("waiting", 60) { current.status == Status.WAITING && !DownloadJobService.isRunning }
+            val before = current.downloaded
+            SystemClock.sleep(10_000)
+            assertEquals("must not use mobile data", Status.WAITING, current.status)
+            assertEquals(before, current.downloaded)
+            shell("svc wifi enable")
+            waitFor("continue by itself", 180) { liveBytes() > before }
+        } finally {
+            shell("svc wifi enable")
+        }
+        Downloads.pause(context)
+        waitFor("pause", 30) { stopped() }
+        assertEquals(current.message, Status.PAUSED, current.status)
+    }
+
+    /** Ends while downloading. scripts/emulator-test.sh then kills and force-stops the app. */
     @Test
     fun keepsProgressPart1() {
         val before = current.downloaded
