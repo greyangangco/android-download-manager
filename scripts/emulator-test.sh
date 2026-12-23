@@ -47,7 +47,8 @@ for name in downloadsWithScreenOffAndSaves pausesAndResumes pausesFromNotificati
     pid=$(adb shell pidof "$app")
     echo "== app killed again"
     adb shell su 0 kill -9 "$pid"
-    continues_after "$pid" 90
+    # Android decides how long to wait after repeated interruptions; 94 seconds has been seen.
+    continues_after "$pid" 240
     pid=$(adb shell pidof "$app")
     echo "== app killed a third time, then opened"
     adb shell su 0 kill -9 "$pid"
