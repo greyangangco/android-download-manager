@@ -11,8 +11,8 @@ android {
         // Android 14 is the first with user-initiated data transfer jobs.
         minSdk = 34
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Phones by default; the emulator test passes -Pabi=x86_64.
         ndk { abiFilters += providers.gradleProperty("abi").getOrElse("arm64-v8a") }

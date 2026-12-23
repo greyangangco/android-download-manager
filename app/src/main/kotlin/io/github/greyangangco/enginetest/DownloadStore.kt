@@ -29,6 +29,8 @@ data class Download(
     /** Where it is in Downloads. */
     val savedUri: String? = null,
     val message: String? = null,
+    /** Why the phone last shut the app down mid-download, as Android reports it. */
+    val lastClosed: String? = null,
 )
 
 /** The one download this version handles. Saved to disk on every change. */
@@ -82,6 +84,7 @@ object DownloadStore {
         put("finishedPath", d.finishedPath)
         put("savedUri", d.savedUri)
         put("message", d.message)
+        put("lastClosed", d.lastClosed)
     }
 
     private fun decode(json: JSONObject): Download {
@@ -96,6 +99,7 @@ object DownloadStore {
             finishedPath = text("finishedPath"),
             savedUri = text("savedUri"),
             message = text("message"),
+            lastClosed = text("lastClosed"),
         )
     }
 }

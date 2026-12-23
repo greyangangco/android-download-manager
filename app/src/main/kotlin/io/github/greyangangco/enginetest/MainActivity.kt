@@ -2,9 +2,12 @@ package io.github.greyangangco.enginetest
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS
 import android.text.InputType
 import android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
 import android.widget.Button
@@ -61,6 +64,9 @@ class MainActivity : Activity() {
             addView(pauseButton)
             addView(resumeButton)
             addView(clearButton)
+            addView(button("Phone settings for this app") {
+                startActivity(Intent(ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            })
             addView(progress)
             addView(text)
         }
@@ -120,13 +126,16 @@ class MainActivity : Activity() {
             appendLine("${megabytes(downloaded)} of ${if (total > 0) megabytes(total) else "unknown size"}")
             if (live != null) appendLine("${megabytes(live.speed.toLong())}/s, ${live.connections} connections")
             download.message?.let { appendLine("\n$it") }
+            download.lastClosed?.let {
+                appendLine("\nYour phone shut the app down, which stopped the download until you came back ($it).")
+            }
         }
     }
 
     private fun megabytes(bytes: Long) = "%.1f MB".format(bytes / 1_000_000.0)
 
     private companion object {
-        /** A public speed-test file. */
-        const val TEST_LINK = "https://ash-speed.hetzner.com/1GB.bin"
+        /** A public speed-test file in Singapore. */
+        const val TEST_LINK = "https://sin-speed.hetzner.com/1GB.bin"
     }
 }

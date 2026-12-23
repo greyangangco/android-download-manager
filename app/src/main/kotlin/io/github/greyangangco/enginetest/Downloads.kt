@@ -1,5 +1,6 @@
 package io.github.greyangangco.enginetest
 
+import android.app.ActivityManager
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
@@ -46,17 +47,18 @@ object Downloads {
     /** Call when the app opens. Catches up with what happened while it was closed. */
     fun reconcile(context: Context) {
         if (DownloadStore.current?.status?.isActive != true || DownloadJobService.isRunning) return
-        if (jobs(context).getPendingJob(JOB_ID) == null) {
-            // Android dropped the job, for example after Stop in its Task Manager.
-            DownloadStore.update {
-                it.copy(status = Status.PAUSED, message = "The app was closed. Your progress was kept.")
-            }
-            Notifications.showResult(context, DownloadStore.current)
-        } else {
-            // Android waits longer after each interruption. Scheduling again skips that wait.
-            DownloadStore.update { it.copy(status = Status.WAITING) }
-            schedule(context)
-        }
+        // Some phones shut an app down completely when it is swiped away, and Android then drops
+        // its job. Nobody asked for a pause, so continue.
+        val lastClosed = if (jobs(context).getPendingJob(JOB_ID) == null) whyClosed(context) else null
+        DownloadStore.update { it.copy(status = Status.WAITING, lastClosed = lastClosed ?: it.lastClosed) }
+        // If Android still has the job, scheduling again skips the wait it adds after interruptions.
+        schedule(context)
+    }
+
+    private fun whyClosed(context: Context): String {
+        val exit = context.getSystemService(ActivityManager::class.java)
+            .getHistoricalProcessExitReasons(null, 0, 1).firstOrNull() ?: return "unknown"
+        return "reason ${exit.reason}, ${exit.description ?: "no details"}"
     }
 
     private fun schedule(context: Context) {

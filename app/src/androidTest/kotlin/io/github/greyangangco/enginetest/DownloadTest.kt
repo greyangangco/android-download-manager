@@ -125,12 +125,7 @@ class DownloadTest {
 
     @Test
     fun keepsProgressPart2() {
-        waitFor("the app to notice", 10) { current.status == Status.PAUSED }
-        val before = current.downloaded
-        assertTrue("kept $before bytes", before > 5_000_000)
-        Downloads.resume(context)
-        waitFor("resume", 60) { liveBytes() > 0 }
-        assertTrue("continued from $before", liveBytes() >= before)
+        waitFor("continue by itself", 60) { liveBytes() > 5_000_000 }
         waitFor("finish", 600) { stopped() }
         assertEquals(current.message, Status.DONE, current.status)
         val size = context.contentResolver.openFileDescriptor(Uri.parse(current.savedUri), "r")!!.use { it.statSize }

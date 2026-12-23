@@ -55,9 +55,14 @@ for name in downloadsWithScreenOffAndSaves pausesAndResumes pausesFromNotificati
     adb shell wm dismiss-keyguard
     adb shell am start -n "$app/.MainActivity"
     continues_after "$pid" 20
-    # Unlike the above, this also cancels the job, as Stop in Android's Task Manager does.
+    # Unlike the above, this also cancels the job. Some phones do it when an app is swiped away.
+    pid=$(adb shell pidof "$app")
+    echo "== app shut down completely, then opened"
     adb shell am force-stop "$app"
     sleep 2
+    adb shell am start -n "$app/.MainActivity"
+    continues_after "$pid" 20
+    saved '"lastClosed: " + (.lastClosed // "MISSING")'
   fi
 done
 
