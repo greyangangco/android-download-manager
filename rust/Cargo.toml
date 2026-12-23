@@ -1,0 +1,21 @@
+[package]
+name = "engine-test"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Prism 1.4.3, unmodified.
+prism-engine = { git = "https://github.com/FortoGraphy/prism-download-manager", rev = "4b8e92df3daed2f82da0f75762ba85e30c54cfb8" }
+jni = "0.22"
+rustls-platform-verifier = "0.7"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[profile.release]
+strip = true

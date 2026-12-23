@@ -1,0 +1,15 @@
+# Private or local only
+/CLAUDE.md
+/.claude/
+/prism-source/
+.DS_Store
+local.properties
+*.jks
+*.keystore
+
+# Build output
+.gradle/
+.kotlin/
+build/
+/app/src/main/jniLibs/
+/rust/target/
